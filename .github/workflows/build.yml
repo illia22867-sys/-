@@ -1,20 +1,126 @@
-name: APK
-on: [push, workflow_dispatch]
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
 jobs:
-  build:
+  apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - name: Сборка
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Create Android project
         run: |
-          mkdir www
-          cp index.html www/
-          npm init -y
-          npm i @capacitor/core@6 @capacitor/cli@6 
+          set -e
+          test -f index.html || { echo "Нет index.html в корне репозитория"; exit 1; }
+          test -f icon.png || { echo "Нет icon.png в корне репозитория"; exit 1; }
+          M=app/app/src/main
+          mkdir -p $M/assets $M/java/ua/game/trivoga $M/res/mipmap-xxxhdpi $M/res/values
+          cp index.html $M/assets/index.html
+          cp icon.png $M/res/mipmap-xxxhdpi/ic_launcher.png
+
+          cat > app/settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "trivoga"
+          include ':app'
+          END
+
+          cat > app/app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'ua.game.trivoga'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'ua.game.trivoga'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          END
+
+          cat > $M/res/values/strings.xml <<'END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources><string name="app_name">Симулятор тривог</string></resources>
+          END
+
+          cat > $M/AndroidManifest.xml <<'END'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="@string/app_name"
+                  android:icon="@mipmap/ic_launcher"
+                  android:hardwareAccelerated="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          END
+
+          cat > $M/java/ua/game/trivoga/MainActivity.java <<'END'
+          package ua.game.trivoga;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  web = new WebView(this);
+                  web.setBackgroundColor(0xFF0F1115);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setDomStorageEnabled(true);
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
+              }
+
+              // кнопка «Назад» сначала закрывает 3D просмотр
+              @Override
+              public void onBackPressed() {
+                  web.evaluateJavascript("fly ? (closeFly(), true) : false", closed -> {
+                      if (!"true".equals(closed)) finish();
+                  });
+              }
+
+              @Override
+              protected void onPause() { super.onPause(); web.onPause(); }
+
+              @Override
+              protected void onResume() { super.onResume(); web.onResume(); }
+          }
+          END
+
+      - name: Build
+        run: gradle -p app assembleDebug --no-daemon
+
+      - name: Rename APK
+        run: cp app/app/build/outputs/apk/debug/app-debug.apk simulator-trivog.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simulator-trivog-apk
+          path: simulator-trivog.apk
